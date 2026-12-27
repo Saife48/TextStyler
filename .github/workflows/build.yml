@@ -1,0 +1,48 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test, build and verify
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then export VERSION=${GITHUB_REF_NAME#v}; fi
+          { bash scripts/test.sh && bash scripts/build.sh release && bash scripts/build.sh debug && bash scripts/verify.sh; } 2>&1 | tee build.log
+      - uses: actions/upload-artifact@v5
+        with:
+          name: TextStyler
+          path: dist/*.zip
+      - name: Publish release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then tag=$GITHUB_REF_NAME; else tag=v$(cat VERSION); fi
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is already released"; exit 0; fi
+          flags=()
+          if [[ $tag == v0.* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" dist/*.zip --target "$GITHUB_SHA" --title "TextStyler $tag" \
+            --notes "Flash the release ZIP in KernelSU Manager, then reboot. The debug ZIP adds logging." "${flags[@]}"
+      - name: Report a failed build as an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo "Build of $GITHUB_SHA failed."; echo '```'; tail -n 60 build.log || true; echo '```'; } > report.md
+          gh issue create --title "Build failed: ${GITHUB_SHA:0:7}" --body-file report.md
